@@ -532,6 +532,14 @@ it measures the process peak rather than the exact size of retained strings.
 Compare before/after binaries on the same host using `--diff`. Use the longer
 string variants as controls when interpreting gains in the short variants.
 
+## String-access benchmarks
+
+Four workloads cover interned ASCII and Unicode random access, Unicode endpoint access,
+and subtitle search with short excerpts.
+The subtitle fixture is embedded in the workload and prepared outside request timing.
+See [the string-access experiments](scripts/string_access/README.md) for cold, local, random, search,
+affix, slice, and retained-string comparisons, plus fixture generation instructions.
+
 ## Custom benchmarks
 
 Run a temporary standalone Python file from a playground against a cached baseline:

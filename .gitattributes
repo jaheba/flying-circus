@@ -1,0 +1,3 @@
+# Preserve generated subtitle fixtures across platforms.
+scripts/string_access/data/subtitles_en.txt -text linguist-generated
+src/flying_circus/workloads/subtitle_search.py -text linguist-generated
