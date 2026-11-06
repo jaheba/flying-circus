@@ -83,6 +83,7 @@
     }
   },
   "game_regex_dna": {
+    "known_missing": [{"type": "ExternalCall", "message": "bytearray"}],
     "file": "game_regex_dna.py",
     "stdout": "([6, 26, 86, 58, 113, 31, 31, 32, 43], 1016745, 1000000, 1336326)\n",
     "suite": "benchmark_game",

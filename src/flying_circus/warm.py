@@ -18,7 +18,7 @@ from .compatibility import probe_workload, select_workloads
 from .workload_source import split_source, prepare
 from .machine import cpu_info
 from .memory_collect import METHOD, collect, helper_hash
-from .workers import CPythonWorker, MontyWorker, PROTOCOL_VERSION
+from .workers import CPythonWorker, MontyWorker, SUPPORTED_PROTOCOL_VERSIONS
 
 
 def one_shot_worker(cls, binary, timeout, code, filename, setup=""):
@@ -128,7 +128,7 @@ def main(argv=None, runtimes=None, manifest_override=None):
             'timestamp': datetime.now(timezone.utc).isoformat(), 'machine': platform.node(),
             'cpu': cpu, 'platform': platform.platform(), 'architecture': platform.machine(),
             'harness_python': platform.python_version(), 'memory_method': METHOD if args.memory_samples else None,
-            'protocol_version': PROTOCOL_VERSION if engine_types[engine] == 'monty' else None,
+            'supported_protocol_versions': list(SUPPORTED_PROTOCOL_VERSIONS) if engine_types[engine] == 'monty' else None,
             'configuration': {'samples': args.samples, 'memory_samples': args.memory_samples, 'warmups': args.warmups, 'timeout': args.timeout,
                               'legacy_cli_summary': legacy(engine),
                               'scenario': args.scenario, 'suite': args.suite, 'binary': str(binary),
@@ -184,15 +184,32 @@ def main(argv=None, runtimes=None, manifest_override=None):
     with ExitStack() as stack:
         workers = {}
         try:
-            for engine in binaries if args.scenario == 'repeated_requests' else ():
+            def start_worker(engine):
+                nonlocal failure
                 cls = worker_class(engine)
                 start = time.perf_counter_ns()
-                worker = stack.enter_context(cls(binaries[engine], args.timeout))
-                worker.ready()
+                worker = None
+                try:
+                    worker = stack.enter_context(cls(binaries[engine], args.timeout))
+                    worker.ready()
+                except (OSError, ValueError, RuntimeError, TimeoutError, subprocess.SubprocessError) as error:
+                    if worker is not None:
+                        worker.__exit__(None, None, None)
+                    failure = f'{labels[engine]}: worker startup failed: {error}'
+                    for name in names:
+                        if supported(engine, name):
+                            results[engine]['benchmarks'][name]['errors'].append(failure)
+                    workers.pop(engine, None)
+                    return
                 results[engine]['worker_ready_seconds'] = (time.perf_counter_ns() - start) / 1e9
                 workers[engine] = worker
+                if engine_types[engine] == 'monty':
+                    results[engine]['protocol_version'] = getattr(worker, 'protocol_version', None)
+
+            for engine in binaries if args.scenario == 'repeated_requests' else ():
+                start_worker(engine)
             for warmup in range(1, args.warmups + 1):
-                for engine in workers:
+                for engine in list(workers):
                     for name in names:
                         if not supported(engine, name):
                             continue
@@ -204,9 +221,7 @@ def main(argv=None, runtimes=None, manifest_override=None):
                             results[engine]['benchmarks'][name]['errors'].append(str(error))
                             failure = str(error)
                             workers[engine].close()
-                            cls = worker_class(engine)
-                            workers[engine] = stack.enter_context(cls(binaries[engine], args.timeout))
-                            workers[engine].ready()
+                            start_worker(engine)
             for engine, name in schedule:
                 if not supported(engine, name):
                     continue
@@ -239,10 +254,7 @@ def main(argv=None, runtimes=None, manifest_override=None):
                     failure = str(error)
                     if args.scenario == 'repeated_requests':
                         workers[engine].__exit__(None, None, None)
-                        cls = worker_class(engine)
-                        replacement = stack.enter_context(cls(binaries[engine], args.timeout))
-                        replacement.ready()
-                        workers[engine] = replacement
+                        start_worker(engine)
                     continue
                 record['wall_seconds'].append(elapsed)
                 log(f'{labels[engine]}/{name}: {elapsed * 1000:.3g} ms')
@@ -272,13 +284,14 @@ def main(argv=None, runtimes=None, manifest_override=None):
             record['median_peak_rss_bytes'] = statistics.median(values) if values else None
     args.output.mkdir(parents=True)
     for engine, result in results.items():
-        result['run_error'] = failure
         for name, record in result['benchmarks'].items():
             values = record['wall_seconds']
             if record.get('compatibility', {}).get('status') == 'unsupported':
                 record['status'] = 'unsupported'
             else:
                 record['status'] = 'ok' if not record['errors'] and len(values) == args.samples else 'failed'
+                if record['status'] == 'failed' and not record['errors']:
+                    record['errors'].append(failure or f'Collected {len(values)} of {args.samples} timing samples')
             record['median_wall_seconds'] = statistics.median(values) if values else None
             record['stdev_wall_seconds'] = statistics.stdev(values) if len(values) > 1 else None
             readiness = record['worker_ready_seconds']
@@ -291,6 +304,8 @@ def main(argv=None, runtimes=None, manifest_override=None):
             log(f"{labels[engine]}/{name}: {record['status']}, median {timing}")
             if record['status'] == 'failed':
                 print(f"{labels[engine]}/{name}: failed: {record['errors']}", file=sys.stderr, flush=True)
+        result['run_error'] = next((str(error) for record in result['benchmarks'].values()
+                                    for error in record['errors']), None)
         with (args.output / f'{engine}.json').open('x') as destination:
             json.dump(result, destination, indent=2)
             destination.write('\n')

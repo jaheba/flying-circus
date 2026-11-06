@@ -1,5 +1,6 @@
 import json
 import queue
+import re
 import struct
 import subprocess
 import tempfile
@@ -9,7 +10,8 @@ from pathlib import Path
 
 from .protocol import monty_pb2 as pb
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 7
+SUPPORTED_PROTOCOL_VERSIONS = (5, 6, 7)
 MAX_FRAME = 64 * 1024 * 1024
 
 
@@ -28,6 +30,10 @@ class WorkloadError(RuntimeError):
         self.exc_type = exc_type
         self.message = message
         super().__init__(f'{exc_type}: {message}')
+
+
+class ProtocolVersionError(RuntimeError):
+    pass
 
 
 class Worker:
@@ -113,7 +119,9 @@ class Worker:
 
 class MontyWorker(Worker):
     def __init__(self, binary, timeout, arguments=()):
-        super().__init__([str(binary), *arguments, 'subprocess'], timeout, True)
+        self.command = [str(binary), *arguments, 'subprocess']
+        self.protocol_version = PROTOCOL_VERSION
+        super().__init__(self.command, timeout, True)
 
     def request(self, request, expected):
         deadline = time.perf_counter() + self.timeout
@@ -126,6 +134,10 @@ class MontyWorker(Worker):
                 for segment in event.print.segments:
                     (stdout if segment.stream == pb.PRINT_STREAM_STDOUT else stderr).append(segment.text)
                 continue
+            if kind == 'fatal_error' and event.fatal_error.message.startswith('unsupported protocol version '):
+                raise ProtocolVersionError(event.fatal_error.message)
+            if kind == 'function_call':
+                raise WorkloadError('ExternalCall', event.function_call.function_name)
             if kind == 'error':
                 exception = event.error.exception
                 raise WorkloadError(exception.exc_type, exception.message)
@@ -135,7 +147,7 @@ class MontyWorker(Worker):
 
     def configure(self, filename):
         self.request(pb.ParentRequest(configure=pb.Configure(
-            script_name=filename, protocol_version=PROTOCOL_VERSION,
+            script_name=filename, protocol_version=self.protocol_version,
             monty_version='flying-circus',
         )), 'ok')
 
@@ -146,7 +158,22 @@ class MontyWorker(Worker):
         return self.request(pb.ParentRequest(feed=pb.Feed(code=code)), 'complete')
 
     def ready(self):
-        self.configure('warmup.py')
+        try:
+            self.configure('warmup.py')
+        except ProtocolVersionError as error:
+            match = re.search(r'server supports protocol versions? (\d+)(?: to (\d+))?', str(error))
+            if match is None:
+                raise
+            lower = int(match[1])
+            upper = int(match[2] or match[1])
+            versions = [version for version in SUPPORTED_PROTOCOL_VERSIONS if lower <= version <= upper]
+            if not versions or max(versions) == self.protocol_version:
+                raise
+            # A fatal rejection ends the child session; retry on a fresh process.
+            self.close()
+            self.protocol_version = max(versions)
+            super().__init__(self.command, self.timeout, True)
+            self.configure('warmup.py')
         self.reset()
 
 

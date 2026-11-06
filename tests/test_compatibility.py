@@ -53,6 +53,12 @@ class CompatibilityTests(unittest.TestCase):
         known = [{'type': error.exc_type, 'message': error.message}]
         self.assertEqual(self.probe(error, known_missing=known)['status'], 'unsupported')
 
+    def test_regex_dna_missing_bytearray_is_an_explicit_compatibility_gap(self):
+        manifest = json.loads((ROOT / 'workloads/manifest.json').read_text())
+        known = manifest['game_regex_dna']['known_missing']
+        self.assertEqual(self.probe(WorkloadError('ExternalCall', 'bytearray'), known_missing=known)['status'], 'unsupported')
+        self.assertEqual(self.probe(WorkloadError('ExternalCall', 'unexpected'), known_missing=known)['status'], 'failed')
+
     def test_bad_results_timeouts_and_crashes_are_failures(self):
         self.assertEqual(self.probe(result=('wrong\n', ''))['status'], 'failed')
         for error in (TimeoutError('timeout'), RuntimeError('crashed'), WorkloadError('ValueError', 'bug')):

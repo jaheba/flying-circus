@@ -105,3 +105,27 @@ class MontyVersionTests(unittest.TestCase):
             self.assertEqual(result['engine'], 'monty')
             self.assertEqual(result['revision'], 'after')
             self.assertEqual(result['benchmarks']['startup']['median_peak_rss_bytes'], 1048576)
+
+
+class FailedRuntimeTests(unittest.TestCase):
+    arguments = ScenarioTests.arguments
+
+    def test_failed_readiness_does_not_abort_other_runtimes(self):
+        class BrokenWorker(FakeWorker):
+            def ready(self):
+                raise RuntimeError('incompatible protocol')
+
+        FakeWorker.instances = []
+        with tempfile.TemporaryDirectory() as directory, patch.object(warm, 'MontyWorker', BrokenWorker), \
+                patch.object(warm, 'CPythonWorker', FakeWorker), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(warm.main(self.arguments(directory) + ['--scenario', 'repeated_requests']), 1)
+            output = Path(directory) / 'result'
+            broken = json.loads((output / 'monty.json').read_text())['benchmarks']['startup']
+            healthy_result = json.loads((output / 'cpython.json').read_text())
+            self.assertIsNone(healthy_result['run_error'])
+            healthy = healthy_result['benchmarks']['startup']
+            self.assertEqual(healthy['status'], 'ok')
+            self.assertEqual(len(healthy['wall_seconds']), 2)
+            self.assertEqual(broken['status'], 'failed')
+            self.assertIn('incompatible protocol', broken['errors'][0])

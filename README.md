@@ -20,6 +20,8 @@ process startup and fixture preparation are excluded. Repeated measurements have
 An empty `-c ''` command measures process startup separately, including launch through exit with normal interpreter defaults.
 Peak RSS measures whole processes, including startup, in separate one-shot runs on Linux and macOS.
 Unsupported workloads display `n/a`; unexpected failures remain visible.
+Monty workers negotiate protocol versions 5–7 for the benchmark adapter's text-only requests.
+A worker startup failure affects that runtime's results while the remaining runtimes continue.
 
 Results include raw samples, interpreter hashes, host details and `report.html` in a new directory under the user's
 application-data directory. Use `--output /path/to/new-directory` to choose another location.
