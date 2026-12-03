@@ -1,0 +1,88 @@
+name: Monty #1534 x86 Barnes–Hut
+
+on:
+  push:
+    branches: [bench/monty-1534-x86]
+
+permissions:
+  contents: read
+
+env:
+  BASE_SHA: ddc0be8eb89d222a2088f07d8c673215414325d1
+  PR_SHA: cc810898ca4815c074df3603547ea7dd360ddc25
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: pydantic/monty
+          ref: ${{ env.BASE_SHA }}
+          path: monty-main
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: jaheba/monty
+          ref: ${{ env.PR_SHA }}
+          path: monty-pr
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Build both Monty revisions
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(git -C monty-main rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C monty-pr rev-parse HEAD)" = "$PR_SHA"
+          (cd monty-main && cargo build --target-dir "$RUNNER_TEMP/target-main" \
+            --locked --release -p monty-runtime --bin monty)
+          (cd monty-pr && cargo build --target-dir "$RUNNER_TEMP/target-pr" \
+            --locked --release -p monty-runtime --bin monty)
+
+      - name: Measure both Barnes–Hut workloads
+        run: |
+          uv sync --locked --python 3.14
+          uv run --no-sync flying-circus --diff --threshold 1 \
+            -r "main-ddc0be8e=$RUNNER_TEMP/target-main/release/monty" \
+            -r "pr-cc810898=$RUNNER_TEMP/target-pr/release/monty" \
+            --benchmark monty-pr/crates/monty-bench/benches/python/pyperformance_barnes_hut.py \
+            --benchmark src/flying_circus/workloads/perf_barnes_hut.py \
+            --samples 12 --warmups 2 --memory-samples 0 --startup-samples 3 --timeout 120 \
+            --format markdown --format json --output results/monty-1534-x86
+
+      - name: Record benchmark provenance
+        if: always()
+        run: |
+          mkdir -p results/monty-1534-x86
+          {
+            uname -a
+            lscpu
+            rustc --version --verbose
+            printf 'main: %s\nPR: %s\n' "$BASE_SHA" "$PR_SHA"
+            for variant in main pr; do
+              binary="$RUNNER_TEMP/target-$variant/release/monty"
+              if test -f "$binary"; then sha256sum "$binary"; fi
+            done
+          } > results/monty-1534-x86/provenance.txt
+          if test -f results/monty-1534-x86/report.md; then
+            cat results/monty-1534-x86/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: monty-1534-x86
+          path: results/monty-1534-x86/
+          if-no-files-found: error
