@@ -1,4 +1,4 @@
-name: Monty #1534 x86 Barnes–Hut
+name: Monty #1534 x86 full suite
 
 on:
   push:
@@ -15,7 +15,7 @@ env:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,14 +51,14 @@ jobs:
           (cd monty-pr && cargo build --target-dir "$RUNNER_TEMP/target-pr" \
             --locked --release -p monty-runtime --bin monty)
 
-      - name: Measure both Barnes–Hut workloads
+      - name: Measure the Flying Circus suite
         run: |
           uv sync --locked --python 3.14
           uv run --no-sync flying-circus --diff --threshold 1 \
             -r "main-ddc0be8e=$RUNNER_TEMP/target-main/release/monty" \
             -r "pr-cc810898=$RUNNER_TEMP/target-pr/release/monty" \
             --benchmark monty-pr/crates/monty-bench/benches/python/pyperformance_barnes_hut.py \
-            --benchmark src/flying_circus/workloads/perf_barnes_hut.py \
+            --include-defaults \
             --samples 12 --warmups 2 --memory-samples 0 --startup-samples 3 --timeout 120 \
             --format markdown --format json --output results/monty-1534-x86
 
